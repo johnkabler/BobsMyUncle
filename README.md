@@ -1,13 +1,13 @@
 # BobsMyUncle (`bmu`)
 
 A live UML + code-quality monitor **built for LLM coding agents** (Claude Code, OpenCode, Grok Build) and the humans watching them.
-Inspired by Uncle Bob's [uml-viewer](https://github.com/unclebob/uml-viewer), rebuilt for **TypeScript, Python and Elixir**.
+Inspired by Uncle Bob's [uml-viewer](https://github.com/unclebob/uml-viewer), rebuilt for **TypeScript, Python and Elixir**, with Go, Rust and Swift on top.
 
 `bmu` keeps a UML-style model of your repo up to date as files change: modules, classes, React components/hooks,
-DI services, ORM entities, Elixir behaviours/schemas/LiveViews, and the dependencies between them. It computes
+DI services, ORM entities, Elixir behaviours/schemas/LiveViews, Go/Rust/Swift types with their methods, and the dependencies between them. It computes
 
 - **cyclomatic complexity** per function/method (React handlers and effects measured separately),
-- **test coverage** per member (LCOV / Cobertura from vitest, jest, pytest/coverage.py, ExUnit/ExCoveralls),
+- **test coverage** per member (LCOV / Cobertura from vitest, jest, pytest/coverage.py, ExUnit/ExCoveralls; Go coverprofiles),
 - **CRAP** (`cc² × (1 − cov)³ + cc`), **newly uncovered lines**,
 - **mutation testing** results (Stryker's mutation-testing-report-schema, or a generic JSON list),
 - **import cycles**, **dependency-rule (layer) violations**, and Robert C. Martin's package metrics (I, A, D),
@@ -107,7 +107,33 @@ bmu hotspots               git churn × complexity
     `integration`-marked tests are skipped in background runs.
   - ExUnit: `mix coveralls.lcov` when ExCoveralls is present, otherwise `mix test --cover --export-coverage` and a
     small `:cover` → LCOV export (no project changes).
+- Go, Rust and Swift have no background runner yet, so their coverage is passive only. Write a report where bmu
+  looks (or list it under `coverage.reports`):
+  - Go: `go test -coverprofile=coverage.out ./...` (read as-is, no conversion)
+  - Rust: `cargo llvm-cov --lcov --output-path lcov.info`
+  - Swift: `swift test --enable-code-coverage`, then
+    `llvm-cov export -format=lcov .build/debug/<Pkg>PackageTests.xctest/Contents/MacOS/<Pkg>PackageTests -instr-profile .build/debug/codecov/default.profdata > coverage/lcov.info`
 - Coverage measured against an older version of a file is marked **stale** instead of producing bogus findings.
+
+### Go, Rust and Swift: what a dependency is
+
+The import graph is only as fine as the language's import unit:
+
+- **Go** imports packages, so `import "example.com/shop/internal/domain"` is an edge to every non-test file in that
+  directory. Module paths come from `go.mod`. Methods attach to their receiver type, even across files.
+- **Rust** edges follow `use` paths through the module tree, which bmu derives from the file layout under each crate's
+  `src/` (`lib.rs`, `a.rs`, `a/mod.rs`, `a/b.rs`). `mod x;` declarations are not edges, so a parent module and its
+  children don't form a false cycle. Workspace crates resolve by their `Cargo.toml` name. `#[cfg(test)]` and `#[test]`
+  items are left out.
+- **Swift** imports modules, never files, so `import Domain` is an edge to every file of the `Domain` target.
+  Targets come from `Package.swift` (`Sources/<Name>`, `Tests/<Name>`, or `path:`). Files inside one module see
+  each other without imports, so cycles and layer violations show up between modules only. Xcode projects without a
+  `Package.swift` get no local edges.
+
+Complexity counts `?` and `let ... else` in Rust and each extra clause of a Swift condition list
+(`if let a = x, a > 1`), the same as lizard. Swift parsing uses tree-sitter-swift 0.7.3, which still trips on some
+Swift 6 syntax (`nonisolated(unsafe)`, `isolated deinit`, value generics); those files are listed as parse errors in
+`bmu doctor`, and tree-sitter recovers around the bad node, so the rest of the file is still measured.
 
 ## Configuration (optional)
 
@@ -147,7 +173,7 @@ Nothing is ever pushed to GitHub; there are no tokens and no CI changes.
 ## Development
 
 ```sh
-pnpm test          # vitest: extractors + end-to-end pipeline on TS/Python/Elixir fixtures
+pnpm test          # vitest: extractors + end-to-end pipeline on TS/Python/Elixir/Go/Rust/Swift fixtures
 pnpm build         # tsc → dist/
 bmu scan           # bmu analyses itself (see bmu.config.yaml)
 ```

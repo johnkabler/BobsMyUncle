@@ -132,6 +132,28 @@ describe('pipeline: python + elixir fixtures', () => {
   })
 })
 
+describe('pipeline: go + rust + swift fixtures', () => {
+  const cases = [
+    { app: 'go-app', bad: 'internal/domain/bad.go', inner: 'internal/domain/order.go', member: 'Order.Total' },
+    { app: 'rs-app', bad: 'src/domain/order.rs', inner: 'src/domain/order.rs', member: 'Order.total' },
+    { app: 'swift-app', bad: 'Sources/Domain/Order.swift', inner: 'Sources/Domain/Order.swift', member: 'Order.total' },
+  ]
+  for (const c of cases) {
+    it(`${c.app}: layer violation, import cycle and ingested coverage`, async () => {
+      const root = copyFixture(c.app)
+      const { a, store } = await run(root)
+      expect(a.findings.some((f) => f.rule === 'layer' && f.subject.startsWith(c.bad))).toBe(true)
+      expect(a.findings.some((f) => f.rule === 'cycle')).toBe(true)
+      const uncovered = a.findings.filter((f) => f.rule === 'uncovered').map((f) => f.message)
+      expect(uncovered.some((m) => m.includes(c.member) && m.includes(c.inner))).toBe(true)
+      expect(a.model.modules.get(c.inner)!.isTest).toBe(false)
+      expect([...a.model.modules.values()].some((m) => m.isTest)).toBe(true)
+      store.close()
+      rmSync(root, { recursive: true, force: true })
+    })
+  }
+})
+
 import { inferLayers, inferPhoenixLayers, detectElixirWrap } from '../src/engine/init.js'
 describe('init inference', () => {
   it('infers clean-architecture layers including sibling outer layers', () => {

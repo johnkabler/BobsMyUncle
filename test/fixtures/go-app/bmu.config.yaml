@@ -1,0 +1,7 @@
+rules:
+  layers:
+    - [internal/domain]
+    - [internal/application]
+    - [internal/http]
+coverage:
+  background: false

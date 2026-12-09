@@ -262,10 +262,133 @@ export class ExResolver implements ImportResolver {
   }
 }
 
+const dirOf = (f: string) => (path.posix.dirname(f) === '.' ? '' : path.posix.dirname(f))
+const under = (dir: string, f: string) => !dir || f.startsWith(dir + '/')
+
+function readText(root: string, rel: string): string {
+  try {
+    return readFileSync(path.join(root, rel), 'utf8')
+  } catch {
+    return ''
+  }
+}
+
+/** Go: an import path names a package directory; go.mod `module` lines map paths to directories. */
+export class GoResolver implements ImportResolver {
+  private modules: { path: string; dir: string }[] = []
+  private packages = new Map<string, string[]>() // directory -> non-test .go files
+  constructor(root: string, files: Iterable<string>) {
+    for (const f of files) {
+      if (f.endsWith('.go') && !f.endsWith('_test.go')) {
+        const list = this.packages.get(dirOf(f)) ?? []
+        list.push(f)
+        this.packages.set(dirOf(f), list)
+      } else if (f === 'go.mod' || f.endsWith('/go.mod')) {
+        const m = readText(root, f).match(/^module\s+(\S+)/m)
+        if (m) this.modules.push({ path: m[1], dir: dirOf(f) })
+      }
+    }
+    this.modules.sort((a, b) => b.path.length - a.path.length)
+  }
+
+  resolve(fromFile: string, imp: RawImport): string[] {
+    const mod = this.modules.find((m) => imp.spec === m.path || imp.spec.startsWith(m.path + '/'))
+    if (mod) {
+      const dir = path.posix.join(mod.dir, imp.spec.slice(mod.path.length + 1)).replace(/^\.$/, '')
+      return (this.packages.get(dir) ?? []).filter((f) => f !== fromFile)
+    }
+    const parts = imp.spec.split('/')
+    return ['ext:' + (parts[0].includes('.') ? parts.slice(0, 3).join('/') : parts[0])]
+  }
+}
+
+interface Crate {
+  name: string
+  src: string // repo-relative src dir
+  modules: Map<string, string> // `a::b` -> file ('' is the crate root)
+}
+
+/** Rust: the module tree follows the file layout under each crate's src/ (lib.rs, a.rs, a/mod.rs, a/b.rs). */
+export class RustResolver implements ImportResolver {
+  private crates: Crate[] = []
+  private fileModule = new Map<string, { crate: Crate; path: string[] }>()
+  constructor(root: string, files: Iterable<string>) {
+    const all = [...files]
+    for (const f of all.filter((x) => x === 'Cargo.toml' || x.endsWith('/Cargo.toml'))) {
+      const pkg = readText(root, f).match(/\[package\][^[]*?^\s*name\s*=\s*"([^"]+)"/ms)
+      if (pkg) this.crates.push({ name: pkg[1].replace(/-/g, '_'), src: path.posix.join(dirOf(f), 'src'), modules: new Map() })
+    }
+    this.crates.sort((a, b) => b.src.length - a.src.length)
+    for (const f of all) {
+      if (!f.endsWith('.rs')) continue
+      const crate = this.crates.find((c) => under(c.src, f))
+      if (!crate) continue
+      const rel = f.slice(crate.src.length + 1).replace(/\.rs$/, '')
+      if (rel.startsWith('bin/')) continue
+      const parts = rel === 'lib' || rel === 'main' ? [] : rel.split('/')
+      if (parts[parts.length - 1] === 'mod') parts.pop()
+      const key = parts.join('::')
+      if (!crate.modules.has(key) || rel === 'lib') crate.modules.set(key, f)
+      this.fileModule.set(f, { crate, path: parts })
+    }
+  }
+
+  resolve(fromFile: string, imp: RawImport): string[] {
+    const segs = imp.spec.split('::').filter((s) => s && s !== '*')
+    const here = this.fileModule.get(fromFile)
+    let crate: Crate | undefined
+    let rest: string[]
+    const head = segs[0]
+    if (head === 'crate' && here) [crate, rest] = [here.crate, segs.slice(1)]
+    else if ((head === 'self' || head === 'super') && here) {
+      let base = here.path
+      let i = 0
+      for (; segs[i] === 'super' || segs[i] === 'self'; i++) if (segs[i] === 'super') base = base.slice(0, -1)
+      ;[crate, rest] = [here.crate, [...base, ...segs.slice(i)]]
+    } else if (here && here.crate.modules.has([...here.path, head].join('::'))) [crate, rest] = [here.crate, [...here.path, ...segs]]
+    else {
+      crate = this.crates.find((c) => c.name === head)
+      if (!crate) return [`ext:${['core', 'alloc'].includes(head) ? 'std' : head}`]
+      rest = segs.slice(1)
+    }
+    for (let n = rest.length; n >= 0; n--) {
+      const file = crate.modules.get(rest.slice(0, n).join('::'))
+      if (file) return file === fromFile ? [] : [file]
+    }
+    return []
+  }
+}
+
+/** Swift: `import X` names a module; SwiftPM targets in Package.swift map module names to directories. */
+export class SwiftResolver implements ImportResolver {
+  private targets = new Map<string, string>() // module -> directory
+  private files: string[]
+  constructor(root: string, files: Iterable<string>) {
+    this.files = [...files].filter((f) => f.endsWith('.swift'))
+    for (const f of [...files].filter((x) => x === 'Package.swift' || x.endsWith('/Package.swift'))) {
+      const pkg = dirOf(f)
+      for (const m of readText(root, f).matchAll(/\.(executableTarget|target|testTarget|macro)\(\s*name:\s*"([^"]+)"([^)]*)/g)) {
+        const custom = m[3].match(/path:\s*"([^"]+)"/)?.[1]
+        const dir = custom ?? `${m[1] === 'testTarget' ? 'Tests' : 'Sources'}/${m[2]}`
+        this.targets.set(m[2], path.posix.join(pkg, dir))
+      }
+    }
+  }
+
+  resolve(fromFile: string, imp: RawImport): string[] {
+    const dir = this.targets.get(imp.spec)
+    if (dir === undefined) return ['ext:' + imp.spec]
+    return this.files.filter((f) => under(dir, f) && f !== fromFile)
+  }
+}
+
 export function makeResolvers(root: string, files: string[], facts: FileFacts[]): Record<Lang, ImportResolver> {
   return {
     typescript: new TsResolver(root, files),
     python: new PyResolver(root, files),
     elixir: new ExResolver(facts.filter((f) => f.lang === 'elixir')),
+    go: new GoResolver(root, files),
+    rust: new RustResolver(root, files),
+    swift: new SwiftResolver(root, files),
   }
 }

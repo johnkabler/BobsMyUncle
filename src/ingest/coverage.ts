@@ -40,8 +40,22 @@ export function parseCobertura(xml: string): CoverageReport {
   return out
 }
 
+/** `go test -coverprofile`: `mode: set` then `path/file.go:12.5,15.2 3 1` (statements, count) per block. */
+export function parseGoCover(text: string): CoverageReport {
+  const out: CoverageReport = new Map()
+  for (const m of text.matchAll(/^(.+\.go):(\d+)\.\d+,(\d+)\.\d+ \d+ (\d+)$/gm)) {
+    const hits = out.get(m[1]) ?? new Map<number, number>()
+    const count = Number(m[4])
+    for (let l = Number(m[2]); l <= Number(m[3]); l++) hits.set(l, Math.max(hits.get(l) ?? 0, count))
+    out.set(m[1], hits)
+  }
+  return out
+}
+
 export function parseCoverage(text: string): CoverageReport {
-  return text.trimStart().startsWith('<') ? parseCobertura(text) : parseLcov(text)
+  const head = text.trimStart()
+  if (head.startsWith('<')) return parseCobertura(text)
+  return head.startsWith('mode:') ? parseGoCover(text) : parseLcov(text)
 }
 
 /**

@@ -1,0 +1,78 @@
+import { describe, it, expect } from 'vitest'
+import { readFileSync } from 'node:fs'
+import { extractSwift, isSwiftTestFile } from '../src/lang/swift.js'
+import { SwiftResolver } from '../src/lang/resolve.js'
+
+const F = 'test/fixtures/swift-app/'
+const ex = (p: string) => extractSwift(p, readFileSync(F + p, 'utf8'), 'h')
+const cc = async (body: string) =>
+  (await extractSwift('x.swift', `func f(_ a: Int, _ b: Int) -> Int {\n${body}\n}\n`, 'h')).elements[0].members[0].cc
+
+describe('swift extractor', () => {
+  it('reads types, protocols, and merges extensions into their type', async () => {
+    const order = await ex('Sources/Domain/Order.swift')
+    expect(order.elements.find((e) => e.name === 'Repo')).toMatchObject({ kind: 'protocol', abstract: true })
+    const el = order.elements.find((e) => e.name === 'Order')!
+    expect(el.kind).toBe('struct')
+    expect(el.members.map((m) => [m.name, m.visibility])).toEqual([
+      ['total', 'public'],
+      ['label', 'private'],
+    ])
+    expect(order.imports.map((i) => i.spec)).toEqual(['Foundation', 'HTTP'])
+  })
+
+  it('takes init, computed properties and top-level functions', async () => {
+    const svc = await ex('Sources/Application/Service.swift')
+    const el = svc.elements.find((e) => e.name === 'Service')!
+    expect(el.kind).toBe('class')
+    expect(el.members.map((m) => m.name)).toEqual(['init', 'place'])
+    const facts = await extractSwift('x.swift', 'struct S { var v: Int { if a { return 1 }; return 0 } }\nfunc top() {}\n', 'h')
+    expect(facts.elements.find((e) => e.name === 'S')!.members[0]).toMatchObject({ name: 'v', cc: 2 })
+    expect(facts.elements[0]).toMatchObject({ kind: 'module', members: [expect.objectContaining({ name: 'top', kind: 'function' })] })
+  })
+
+  it('records the superclass as inherits and conformances as implements', async () => {
+    const facts = await extractSwift('x.swift', 'class A: Base, Codable {}\nstruct B: Equatable {}\n', 'h')
+    expect(facts.refs).toContainEqual(expect.objectContaining({ from: 'A', kind: 'inherits', target: 'Base' }))
+    expect(facts.refs).toContainEqual(expect.objectContaining({ from: 'A', kind: 'implements', target: 'Codable' }))
+    expect(facts.refs).toContainEqual(expect.objectContaining({ from: 'B', kind: 'implements', target: 'Equatable' }))
+  })
+
+  it('counts branches, loops, catch, ternaries, non-default cases and && / ||', async () => {
+    expect(await cc('return a')).toBe(1)
+    expect(await cc('guard a > 0 else { return 0 }\nif a > 1 && b > 1 || a == b { return 1 }\nreturn 2')).toBe(5)
+    expect(await cc('var s = 0\nfor i in 0..<a { s += i }\nwhile s > b { s -= 1 }\nrepeat { s += 1 } while s < 3\nreturn s')).toBe(4)
+    expect(await cc('switch a { case 1, 2: return 1; case let x where x > 5: return x; default: return 0 }')).toBe(3)
+    expect(await cc('do { try g() } catch { return 0 }\nreturn a > b ? a : b')).toBe(3)
+    // every clause after the first in a condition list is one more condition
+    expect(await cc('if let x = g(a), x > 1, case .some = h(b) { return x }\nguard let y = g(b), y > 0 else { return 0 }\nreturn y')).toBe(6)
+  })
+
+  it('treats SwiftPM test targets and *Tests.swift as tests', () => {
+    expect(isSwiftTestFile('Tests/DomainTests/OrderTests.swift')).toBe(true)
+    expect(isSwiftTestFile('App/AppUITests/LaunchTests.swift')).toBe(true)
+    expect(isSwiftTestFile('Sources/Domain/Order.swift')).toBe(false)
+  })
+})
+
+describe('swift resolver', () => {
+  const files = [
+    'Package.swift',
+    'Sources/Domain/Order.swift',
+    'Sources/Application/Service.swift',
+    'Web/Handler.swift',
+    'Tests/DomainTests/OrderTests.swift',
+  ]
+  const r = new SwiftResolver(F, files)
+  const imp = (spec: string) => ({ spec, names: ['*'], kind: 'import' as const, line: 1 })
+
+  it('maps a SwiftPM target, custom path included, to its files', () => {
+    expect(r.resolve('Web/Handler.swift', imp('Application'))).toEqual(['Sources/Application/Service.swift'])
+    expect(r.resolve('Sources/Domain/Order.swift', imp('HTTP'))).toEqual(['Web/Handler.swift'])
+    expect(r.resolve('Tests/DomainTests/OrderTests.swift', imp('Domain'))).toEqual(['Sources/Domain/Order.swift'])
+  })
+
+  it('names system and third-party modules as externals', () => {
+    expect(r.resolve('Web/Handler.swift', imp('Foundation'))).toEqual(['ext:Foundation'])
+  })
+})

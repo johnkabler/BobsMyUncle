@@ -1,0 +1,76 @@
+import { describe, it, expect } from 'vitest'
+import { readFileSync } from 'node:fs'
+import { extractRust, isRsTestFile } from '../src/lang/rust.js'
+import { RustResolver } from '../src/lang/resolve.js'
+
+const F = 'test/fixtures/rs-app/'
+const ex = (p: string) => extractRust(p, readFileSync(F + p, 'utf8'), 'h')
+const cc = async (body: string) => (await extractRust('x.rs', `fn f(a: i32, b: i32) -> i32 {\n${body}\n}\n`, 'h')).elements[0].members[0].cc
+
+describe('rust extractor', () => {
+  it('puts impl methods on their type and leaves #[cfg(test)] code out', async () => {
+    const order = await ex('src/domain/order.rs')
+    const el = order.elements.find((e) => e.name === 'Order')!
+    expect(el.kind).toBe('struct')
+    expect(el.members.map((m) => [m.name, m.visibility])).toEqual([
+      ['total', 'public'],
+      ['label', 'private'],
+    ])
+    expect(order.imports.map((i) => i.spec)).toEqual(['crate::http::ROUTE'])
+    expect(order.parseError).toBeUndefined()
+  })
+
+  it('reads traits, use lists, aliases, wildcards and self re-exports', async () => {
+    const domain = await ex('src/domain/mod.rs')
+    expect(domain.elements.find((e) => e.name === 'Repo')).toMatchObject({ kind: 'interface', abstract: true })
+    expect(domain.imports.map((i) => i.spec)).toEqual(['self::order::Order'])
+
+    const many = await extractRust('x.rs', 'use crate::a::{b, c::D as E, f::*};\nuse super::g;\n', 'h')
+    expect(many.imports.map((i) => [i.spec, i.aliases])).toEqual([
+      ['crate::a::b', undefined],
+      ['crate::a::c::D', { E: 'D' }],
+      ['crate::a::f::*', undefined],
+      ['super::g', undefined],
+    ])
+  })
+
+  it('records trait impls as implements edges', async () => {
+    const facts = await extractRust('x.rs', 'pub struct S;\ntrait T { fn t(&self) {} }\nimpl T for S { fn t(&self) {} }\n', 'h')
+    expect(facts.refs).toContainEqual(expect.objectContaining({ from: 'S', kind: 'implements', target: 'T' }))
+    expect(facts.elements.find((e) => e.name === 'S')!.members[0]).toMatchObject({ name: 't', visibility: 'public' })
+  })
+
+  it('counts if, loops, non-wildcard match arms and short-circuit operators', async () => {
+    expect(await cc('a')).toBe(1)
+    expect(await cc('if a > 1 && b > 1 || a == b { 1 } else if let Some(v) = Some(a) { v } else { 0 }')).toBe(5)
+    expect(await cc('let mut s = 0; for i in 0..a { s += i; } while s > b { s -= 1; } loop { break; } s')).toBe(3)
+    expect(await cc('match a { 1 | 2 => 1, n if n > 5 => 2, _ => 3 }')).toBe(3)
+    // each `?` and `let ... else` is an early return
+    expect(await cc('let Some(v) = g(a) else { return 0 };\nlet w = h(b).ok()?;\nv + w')).toBe(3)
+  })
+
+  it('treats integration tests and benches as test files', () => {
+    expect(isRsTestFile('tests/it.rs')).toBe(true)
+    expect(isRsTestFile('crates/core/benches/b.rs')).toBe(true)
+    expect(isRsTestFile('src/domain/order.rs')).toBe(false)
+  })
+})
+
+describe('rust resolver', () => {
+  const files = ['Cargo.toml', 'src/lib.rs', 'src/domain/mod.rs', 'src/domain/order.rs', 'src/application/mod.rs', 'src/http.rs']
+  const r = new RustResolver(F, files)
+  const imp = (spec: string) => ({ spec, names: [spec.split('::').pop()!], kind: 'import' as const, line: 1 })
+
+  it('follows crate, self and super paths to the module file', () => {
+    expect(r.resolve('src/http.rs', imp('crate::application::Service'))).toEqual(['src/application/mod.rs'])
+    expect(r.resolve('src/domain/mod.rs', imp('self::order::Order'))).toEqual(['src/domain/order.rs'])
+    expect(r.resolve('src/domain/order.rs', imp('super::Repo'))).toEqual(['src/domain/mod.rs'])
+    expect(r.resolve('src/http.rs', imp('crate::domain::order::Item'))).toEqual(['src/domain/order.rs'])
+  })
+
+  it('resolves the crate by name and names other crates as externals', () => {
+    expect(r.resolve('src/http.rs', imp('shop_core::domain::Order'))).toEqual(['src/domain/mod.rs'])
+    expect(r.resolve('src/http.rs', imp('std::collections::HashMap'))).toEqual(['ext:std'])
+    expect(r.resolve('src/http.rs', imp('serde::Serialize'))).toEqual(['ext:serde'])
+  })
+})
