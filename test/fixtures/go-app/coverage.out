@@ -1,0 +1,6 @@
+mode: set
+example.com/shop/internal/domain/order.go:15.40,17.32 2 1
+example.com/shop/internal/domain/order.go:17.32,18.29 1 1
+example.com/shop/internal/domain/order.go:18.29,20.4 1 0
+example.com/shop/internal/domain/order.go:20.9,22.4 1 1
+example.com/shop/internal/domain/order.go:24.2,24.12 1 1

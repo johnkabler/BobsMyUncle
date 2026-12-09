@@ -2,15 +2,21 @@ import type { FileFacts, Lang } from '../core/model.js'
 import { extractTypeScript } from './typescript.js'
 import { extractPython } from './python.js'
 import { extractElixir } from './elixir.js'
+import { extractGo } from './golang.js'
+import { extractRust } from './rust.js'
+import { extractSwift } from './swift.js'
 
 /** Bump whenever extractor output changes so cached facts are re-parsed. */
-export const EXTRACTOR_VERSION = '6'
+export const EXTRACTOR_VERSION = '9'
 
 export function langOf(file: string): Lang | null {
   if (/\.d\.[cm]?ts$/.test(file)) return null
   if (/\.(ts|tsx|mts|cts|js|jsx|mjs|cjs)$/.test(file)) return 'typescript'
   if (/\.py$/.test(file)) return 'python'
   if (/\.(ex|exs)$/.test(file)) return 'elixir'
+  if (/\.go$/.test(file)) return 'go'
+  if (/\.rs$/.test(file)) return 'rust'
+  if (/\.swift$/.test(file)) return 'swift'
   return null
 }
 
@@ -30,7 +36,8 @@ export const DEFAULT_EXCLUDES: RegExp[] = [
   /(^|\/)config\/[^/]+\.exs$/,
   /(^|\/)(setup|noxfile|manage)\.py$/,
   /(^|\/)migrations\/[^/]+\.py$/,
-  /(^|\/)assets\/vendor\//,
+  /(^|\/)(vendor|testdata|Pods|Carthage)\//,
+  /(\.pb|_gen)\.go$/,
 ]
 
 export async function extract(file: string, source: string, hash: string): Promise<FileFacts | null> {
@@ -38,5 +45,8 @@ export async function extract(file: string, source: string, hash: string): Promi
   if (lang === 'typescript') return extractTypeScript(file, source, hash)
   if (lang === 'python') return extractPython(file, source, hash)
   if (lang === 'elixir') return extractElixir(file, source, hash)
+  if (lang === 'go') return extractGo(file, source, hash)
+  if (lang === 'rust') return extractRust(file, source, hash)
+  if (lang === 'swift') return extractSwift(file, source, hash)
   return null
 }

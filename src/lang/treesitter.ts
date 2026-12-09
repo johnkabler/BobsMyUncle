@@ -10,7 +10,7 @@ let initPromise: Promise<void> | null = null
 const languages = new Map<string, Promise<Language>>()
 const parsers = new Map<string, Parser>()
 
-export type GrammarName = 'typescript' | 'tsx' | 'python' | 'elixir'
+export type GrammarName = 'typescript' | 'tsx' | 'python' | 'elixir' | 'go' | 'rust' | 'swift'
 
 async function init() {
   if (!initPromise) initPromise = Parser.init()

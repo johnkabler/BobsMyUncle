@@ -23,10 +23,15 @@ export function doctor(a: Analysis, store: Store): string {
   for (const f of facts) {
     for (const imp of f.imports) {
       if (f.lang === 'elixir' && imp.kind === 'call') continue
-      const local = f.lang === 'typescript' ? imp.spec.startsWith('.') || /^[~@#]\//.test(imp.spec) : f.lang === 'python' ? !!imp.level : false
+      const resolver = resolvers[f.lang]
+      const local = resolver.isLocal
+        ? resolver.isLocal(f.path, imp)
+        : f.lang === 'typescript'
+          ? imp.spec.startsWith('.') || /^[~@#]\//.test(imp.spec)
+          : f.lang === 'python' && !!imp.level
       if (!local) continue
       total++
-      const r = resolvers[f.lang].resolve(f.path, imp)
+      const r = resolver.resolve(f.path, imp)
       if (r.some((x) => !x.startsWith('ext:'))) ok++
       else {
         const key = imp.spec.replace(/\/[^/]*$/, '/…')

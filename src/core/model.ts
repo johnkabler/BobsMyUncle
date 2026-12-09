@@ -1,7 +1,7 @@
 // Language-neutral intermediate representation (IR) for bmu.
 // Pure types: no I/O. Everything else in bmu depends on this module.
 
-export type Lang = 'typescript' | 'python' | 'elixir'
+export type Lang = 'typescript' | 'python' | 'elixir' | 'go' | 'rust' | 'swift'
 
 export type ElementKind =
   | 'module' // file-level holder of top-level functions/consts
@@ -93,6 +93,11 @@ export interface FileFacts {
   isTest: boolean
   /** Elixir: module names defined in this file. Python/TS: unused. */
   defines?: string[]
+  /**
+   * Rust: files this one declares as test-only modules (`#[cfg(test)] mod tests;`), each as its candidate
+   * paths (`foo/tests.rs`, `foo/tests/mod.rs`). They and everything below them are test code.
+   */
+  testModules?: string[]
   elements: Element[]
   imports: RawImport[]
   refs: NameRef[]

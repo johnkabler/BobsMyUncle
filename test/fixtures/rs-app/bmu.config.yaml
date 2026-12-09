@@ -1,0 +1,7 @@
+rules:
+  layers:
+    - [src/domain]
+    - [src/application]
+    - [src/http.rs]
+coverage:
+  background: false

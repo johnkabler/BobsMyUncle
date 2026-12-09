@@ -1,4 +1,5 @@
 import path from 'node:path'
+import { goModulesAbove, toRepoPath, type GoModule } from '../lang/gomod.js'
 
 /** line number -> hit count, for one file */
 export type LineHits = Map<number, number>
@@ -40,8 +41,22 @@ export function parseCobertura(xml: string): CoverageReport {
   return out
 }
 
+/** `go test -coverprofile`: `mode: set` then `path/file.go:12.5,15.2 3 1` (statements, count) per block. */
+export function parseGoCover(text: string): CoverageReport {
+  const out: CoverageReport = new Map()
+  for (const m of text.matchAll(/^(.+\.go):(\d+)\.\d+,(\d+)\.\d+ \d+ (\d+)$/gm)) {
+    const hits = out.get(m[1]) ?? new Map<number, number>()
+    const count = Number(m[4])
+    for (let l = Number(m[2]); l <= Number(m[3]); l++) hits.set(l, Math.max(hits.get(l) ?? 0, count))
+    out.set(m[1], hits)
+  }
+  return out
+}
+
 export function parseCoverage(text: string): CoverageReport {
-  return text.trimStart().startsWith('<') ? parseCobertura(text) : parseLcov(text)
+  const head = text.trimStart()
+  if (head.startsWith('<')) return parseCobertura(text)
+  return head.startsWith('mode:') ? parseGoCover(text) : parseLcov(text)
 }
 
 /**
@@ -50,6 +65,7 @@ export function parseCoverage(text: string): CoverageReport {
  */
 export function pathMapper(root: string, known: Iterable<string>): (raw: string) => string | null {
   const knownSet = new Set(known)
+  let goMods: GoModule[] | undefined
   const bySuffix = new Map<string, string[]>()
   for (const k of knownSet) {
     const base = k.split('/').pop()!
@@ -62,6 +78,12 @@ export function pathMapper(root: string, known: Iterable<string>): (raw: string)
     if (knownSet.has(norm)) return norm
     if (path.isAbsolute(norm) && norm.startsWith(root + '/') && knownSet.has(norm.slice(root.length + 1))) return norm.slice(root.length + 1)
     if (knownSet.has(norm.replace(/^\.\//, ''))) return norm.replace(/^\.\//, '')
+    if (norm.endsWith('.go')) {
+      // Go coverprofiles name files by import path; go.mod may sit in a folder named nothing like it.
+      goMods ??= goModulesAbove(root, knownSet)
+      const rel = toRepoPath(goMods, norm)
+      if (rel !== null && knownSet.has(rel)) return rel
+    }
     let best: string | null = null
     for (const c of bySuffix.get(norm.split('/').pop()!) ?? []) if ((norm === c || norm.endsWith('/' + c)) && (!best || c.length > best.length)) best = c
     return best

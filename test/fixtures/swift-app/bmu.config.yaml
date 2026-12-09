@@ -1,0 +1,7 @@
+rules:
+  layers:
+    - [Sources/Domain]
+    - [Sources/Application]
+    - [Web]
+coverage:
+  background: false

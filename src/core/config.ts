@@ -1,3 +1,5 @@
+import type { Lang } from './model.js'
+
 export interface LayerRuleConfig {
   /** Groups of path prefixes, INNER (most stable / highest level) first. Inner may not depend on outer. */
   layers?: string[][]
@@ -43,7 +45,7 @@ export interface BmuConfig {
     /** mutation report files to ingest when they change (Stryker JSON or generic {mutants:[...]}) */
     reports: string[]
   }
-  runners: Partial<Record<'typescript' | 'python' | 'elixir', RunnerConfig>>
+  runners: Partial<Record<Lang, RunnerConfig>>
   /** what-if component groupings (not instantiated in code); components inner-first */
   proposals: { name: string; components: { name: string; paths: string[] }[] }[]
   report: {
@@ -61,6 +63,8 @@ export const DEFAULT_COVERAGE_REPORTS = [
   'coverage.xml',
   'cover/cobertura.xml',
   'coverage/cobertura-coverage.xml',
+  'coverage.out',
+  'cover.out',
 ]
 
 export function defaultConfig(): BmuConfig {
