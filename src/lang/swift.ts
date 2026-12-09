@@ -31,7 +31,14 @@ export function swiftComplexity(node: Node): number {
 }
 
 /** SwiftPM test targets live under Tests/; Xcode test files end in Tests.swift. */
-export const isSwiftTestFile = (p: string): boolean => /(^|\/)[A-Za-z]*Tests\//.test(p) || /Tests?\.swift$/.test(p)
+/** A file under a SwiftPM test target or an Xcode test bundle folder (`Tests/`, `AppTests/`, `AppUITests/`). */
+export const isSwiftTestFile = (p: string): boolean => /(^|\/)[A-Za-z]*Tests\//.test(p)
+
+/**
+ * The file name says nothing reliable (`LoadTest.swift` is often production code); a test imports a test
+ * framework. A shared test-support file outside the test folders counts too, which is what it is.
+ */
+const TEST_FRAMEWORKS = new Set(['XCTest', 'Testing'])
 
 function visibilityOf(decl: Node): Visibility {
   const mods = firstOfType(decl, 'modifiers')
@@ -133,6 +140,7 @@ export async function extractSwift(relPath: string, source: string, hash: string
       if (m) ctx.moduleMembers.push({ ...m, kind: 'function' })
     }
   }
+  const imports = collectImports(root)
   const elements = [...ctx.elements.values()]
   if (ctx.moduleMembers.length || !elements.length) {
     const base = (relPath.split('/').pop() ?? relPath).replace(/\.swift$/, '')
@@ -143,9 +151,9 @@ export async function extractSwift(relPath: string, source: string, hash: string
     lang: 'swift',
     hash,
     loc: source.split('\n').length,
-    isTest: isSwiftTestFile(relPath),
+    isTest: isSwiftTestFile(relPath) || imports.some((i) => TEST_FRAMEWORKS.has(i.spec)),
     elements,
-    imports: collectImports(root),
+    imports,
     refs: ctx.refs,
     parseError: root.hasError || undefined,
   }

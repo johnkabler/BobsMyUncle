@@ -1,3 +1,4 @@
+import path from 'node:path'
 import type { Element, FileFacts, Member, NameRef, RawImport, Visibility } from '../core/model.js'
 import { getParser, line, endLine, walk, namedChildren, firstOfType, descendantsOfType, type Node } from './treesitter.js'
 
@@ -183,6 +184,38 @@ function items(list: Node, ctx: Ctx) {
 
 const childrenFns = (body: Node) => namedChildren(body).filter((c) => c.type === 'function_item' && !isTestItem(c))
 
+/** The directory a file's child modules live in: `src/a.rs` -> `src/a`, `src/lib.rs` or `src/a/mod.rs` -> its folder. */
+function childDir(relPath: string): string {
+  const dir = path.posix.dirname(relPath)
+  const base = path.posix.basename(relPath, '.rs')
+  const ownsDir = ['lib', 'main', 'mod'].includes(base) || path.posix.basename(dir) === 'bin'
+  return ownsDir ? dir : path.posix.join(dir, base)
+}
+
+/**
+ * Out-of-line `#[cfg(test)] mod tests;` declarations, as the files they load: `tests.rs` or `tests/mod.rs`
+ * under the file's child directory (and any enclosing inline `mod a { }`), or a `#[path = "..."]` override.
+ */
+function testModuleFiles(root: Node, relPath: string): string[] {
+  const out: string[] = []
+  for (const mod of descendantsOfType(root, 'mod_item')) {
+    const name = mod.childForFieldName('name')?.text
+    if (!name || mod.childForFieldName('body') || !isTestItem(mod)) continue
+    const custom = attributes(mod)
+      .map((a) => a.match(/^#\[\s*path\s*=\s*"([^"]+)"\s*\]$/)?.[1])
+      .find(Boolean)
+    if (custom) {
+      out.push(path.posix.normalize(path.posix.join(path.posix.dirname(relPath), custom)))
+      continue
+    }
+    const inline: string[] = []
+    for (let p = mod.parent; p; p = p.parent) if (p.type === 'mod_item') inline.unshift(p.childForFieldName('name')?.text ?? '')
+    const base = path.posix.join(childDir(relPath), ...inline, name)
+    out.push(`${base}.rs`, `${base}/mod.rs`)
+  }
+  return out
+}
+
 /** Module element name: `src/a/mod.rs` is `a`, `src/lib.rs` is `lib`, `src/a/b.rs` is `b`. */
 function moduleName(relPath: string): string {
   const parts = relPath.split('/')
@@ -217,6 +250,7 @@ export async function extractRust(relPath: string, source: string, hash: string)
     hash,
     loc: source.split('\n').length,
     isTest: isRsTestFile(relPath),
+    testModules: testModuleFiles(root, relPath),
     elements,
     imports,
     refs: ctx.refs,

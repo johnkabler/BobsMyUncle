@@ -1,12 +1,24 @@
 import path from 'node:path'
-import { existsSync, readFileSync, realpathSync } from 'node:fs'
+import { existsSync, readFileSync, readdirSync, realpathSync } from 'node:fs'
 import { ResolverFactory } from 'oxc-resolver'
 import YAML from 'yaml'
 import type { FileFacts, Lang, RawImport } from '../core/model.js'
+import { goModules, toRepoPath, type GoModule } from './gomod.js'
 
 /** Resolves a RawImport from a file to repo-relative file paths and/or `ext:<pkg>` ids. */
 export interface ImportResolver {
   resolve(fromFile: string, imp: RawImport): string[]
+  /**
+   * Whether the import names something in this repo, so `bmu doctor` can count the ones that did not
+   * resolve. Languages whose local imports look local by syntax alone (TS, Python) leave it out.
+   */
+  isLocal?(fromFile: string, imp: RawImport): boolean
+  /**
+   * Whether the import is a dependency between this repo's modules. Default yes. A Rust `pub use` only
+   * renames: whoever uses the name is resolved through to the defining file, so the re-export itself
+   * would just close false cycles between a module and its children.
+   */
+  linksModules?(imp: RawImport): boolean
 }
 
 const ASSET = /\.(css|scss|sass|less|svg|png|jpe?g|gif|webp|ico|json|md|mdx|html|txt|woff2?|ttf|wasm|graphql|gql|yaml|yml)(\?.*)?$/i
@@ -275,28 +287,26 @@ function readText(root: string, rel: string): string {
 
 /** Go: an import path names a package directory; go.mod `module` lines map paths to directories. */
 export class GoResolver implements ImportResolver {
-  private modules: { path: string; dir: string }[] = []
+  private modules: GoModule[]
   private packages = new Map<string, string[]>() // directory -> non-test .go files
   constructor(root: string, files: Iterable<string>) {
-    for (const f of files) {
-      if (f.endsWith('.go') && !f.endsWith('_test.go')) {
-        const list = this.packages.get(dirOf(f)) ?? []
-        list.push(f)
-        this.packages.set(dirOf(f), list)
-      } else if (f === 'go.mod' || f.endsWith('/go.mod')) {
-        const m = readText(root, f).match(/^module\s+(\S+)/m)
-        if (m) this.modules.push({ path: m[1], dir: dirOf(f) })
-      }
+    const all = [...files]
+    this.modules = goModules(root, all)
+    for (const f of all) {
+      if (!f.endsWith('.go') || f.endsWith('_test.go')) continue
+      const list = this.packages.get(dirOf(f)) ?? []
+      list.push(f)
+      this.packages.set(dirOf(f), list)
     }
-    this.modules.sort((a, b) => b.path.length - a.path.length)
+  }
+
+  isLocal(_fromFile: string, imp: RawImport): boolean {
+    return toRepoPath(this.modules, imp.spec) !== null
   }
 
   resolve(fromFile: string, imp: RawImport): string[] {
-    const mod = this.modules.find((m) => imp.spec === m.path || imp.spec.startsWith(m.path + '/'))
-    if (mod) {
-      const dir = path.posix.join(mod.dir, imp.spec.slice(mod.path.length + 1)).replace(/^\.$/, '')
-      return (this.packages.get(dir) ?? []).filter((f) => f !== fromFile)
-    }
+    const dir = toRepoPath(this.modules, imp.spec)
+    if (dir !== null) return (this.packages.get(dir) ?? []).filter((f) => f !== fromFile)
     const parts = imp.spec.split('/')
     return ['ext:' + (parts[0].includes('.') ? parts.slice(0, 3).join('/') : parts[0])]
   }
@@ -354,6 +364,15 @@ export class RustResolver implements ImportResolver {
         .map((i) => ({ name: Object.keys(i.aliases ?? {})[0] ?? i.names[0], spec: i.spec }))
       if (out.length) this.reexports.set(f.path, out)
     }
+  }
+
+  linksModules(imp: RawImport): boolean {
+    return imp.kind !== 'reexport'
+  }
+
+  isLocal(_fromFile: string, imp: RawImport): boolean {
+    const head = imp.spec.split('::')[0]
+    return ['crate', 'self', 'super'].includes(head) || this.crates.some((c) => c.name === head)
   }
 
   resolve(fromFile: string, imp: RawImport): string[] {
@@ -428,9 +447,19 @@ export function argumentsOf(text: string, start: number): string {
   return text.slice(start, i)
 }
 
+/** Whether a folder holds any file besides dotfiles (a C target's `.c`, `include/`, ...). */
+function hasSources(root: string, dir: string): boolean {
+  try {
+    return readdirSync(path.join(root, dir)).some((name) => !name.startsWith('.'))
+  } catch {
+    return false
+  }
+}
+
 /** Swift: `import X` names a module; SwiftPM targets in Package.swift map module names to directories. */
 export class SwiftResolver implements ImportResolver {
   private targets = new Map<string, string>() // module -> directory
+  private foreign = new Set<string>() // targets in another language
   private files: string[]
   constructor(root: string, files: Iterable<string>) {
     const all = [...files]
@@ -450,11 +479,20 @@ export class SwiftResolver implements ImportResolver {
         this.targets.set(m[2], path.posix.join(pkg, dir))
       }
     }
+    // A C or Objective-C target has sources but no Swift: outside what bmu reads, so an external, not a
+    // miss. A target whose folder holds nothing at all stays local and shows up unresolved in doctor.
+    for (const [name, dir] of this.targets) {
+      if (!this.files.some((f) => under(dir, f)) && hasSources(root, dir)) this.foreign.add(name)
+    }
+  }
+
+  isLocal(_fromFile: string, imp: RawImport): boolean {
+    return this.targets.has(imp.spec) && !this.foreign.has(imp.spec)
   }
 
   resolve(fromFile: string, imp: RawImport): string[] {
     const dir = this.targets.get(imp.spec)
-    if (dir === undefined) return ['ext:' + imp.spec]
+    if (dir === undefined || this.foreign.has(imp.spec)) return ['ext:' + imp.spec]
     return this.files.filter((f) => under(dir, f) && f !== fromFile)
   }
 }

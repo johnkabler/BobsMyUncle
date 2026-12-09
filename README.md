@@ -109,7 +109,8 @@ bmu hotspots               git churn × complexity
     small `:cover` → LCOV export (no project changes).
 - Go, Rust and Swift have no background runner yet, so their coverage is passive only. Write a report where bmu
   looks (or list it under `coverage.reports`):
-  - Go: `go test -coverprofile=coverage.out ./...` (read as-is, no conversion)
+  - Go: `go test -coverprofile=coverage.out ./...` (read as-is, no conversion; its import paths map to files
+    through `go.mod`, wherever that sits)
   - Rust: `cargo llvm-cov --lcov --output-path lcov.info`
   - Swift: `swift test --enable-code-coverage`, then
     `llvm-cov export -format=lcov .build/debug/<Pkg>PackageTests.xctest/Contents/MacOS/<Pkg>PackageTests -instr-profile .build/debug/codecov/default.profdata > coverage/lcov.info`
@@ -120,17 +121,22 @@ bmu hotspots               git churn × complexity
 The import graph is only as fine as the language's import unit:
 
 - **Go** imports packages, so `import "example.com/shop/internal/domain"` is an edge to every non-test file in that
-  directory. Module paths come from `go.mod`. Methods attach to their receiver type, even across files.
+  directory. Module paths come from each `go.mod`, which can sit in any folder (`server/go.mod` for
+  `github.com/acme/museum`). Methods attach to their receiver type, even across files. `_test.go` files are tests.
 - **Rust** edges follow `use` paths through the module tree, which bmu derives from the file layout under each crate's
   `src/` (`lib.rs`, `a.rs`, `a/mod.rs`, `a/b.rs`). `mod x;` declarations are not edges, so a parent module and its
-  children don't form a false cycle. A path that ends at a `pub use` re-export (`use crate::Error` with
-  `pub use error::Error` in `lib.rs`) follows it to the file that defines the item, for the same reason. Workspace
-  crates resolve by their `Cargo.toml` name (`[lib] name` first, then `[package] name`). `#[cfg(test)]` and `#[test]`
-  items are left out.
+  children don't form a false cycle. For the same reason a `pub use` is no edge either: a path that ends at a
+  re-export (`use crate::Error` with `pub use error::Error` in `lib.rs`) follows it to the file that defines the item.
+  A child that uses an item its parent defines, while the parent uses one of the child's, is a real cycle and is
+  reported. Workspace crates resolve by their `Cargo.toml` name (`[lib] name` first, then `[package] name`).
+  `#[cfg(test)]` and `#[test]` items are left out; an out-of-line `#[cfg(test)] mod tests;` makes `tests.rs` (or
+  `tests/mod.rs`, or its `#[path]`) and everything below it test code. `tests/` and `benches/` are tests.
 - **Swift** imports modules, never files, so `import Domain` is an edge to every file of the `Domain` target.
   Targets come from `Package.swift` (`Sources/<Name>`, `Tests/<Name>`, or `path:`). Files inside one module see
   each other without imports, so cycles and layer violations show up between modules only. Xcode projects without a
-  `Package.swift` get no local edges.
+  `Package.swift` get no local edges. A C or Objective-C target is an external; a target whose folder is empty shows
+  up as unresolved in `bmu doctor`. Test code is a file under a `Tests/` or `*Tests/` folder, or one that imports
+  `XCTest` or `Testing`; the file name alone decides nothing (`LoadTest.swift` can be production code).
 
 Complexity counts `?` and `let ... else` in Rust and each extra clause of a Swift condition list
 (`if let a = x, a > 1`), the same as lizard. Swift parsing uses tree-sitter-swift 0.7.3, which still trips on some

@@ -8,6 +8,7 @@ import { loadConfig } from '../src/engine/files.js'
 import { affectedTests } from '../src/engine/build.js'
 import { hookMessage, prime } from '../src/report/format.js'
 import { diagram } from '../src/report/mermaid.js'
+import { doctor } from '../src/report/doctor.js'
 
 function copyFixture(name: string) {
   const dir = mkdtempSync(path.join(tmpdir(), `bmu-${name}-`))
@@ -164,6 +165,45 @@ describe('pipeline: rust re-exports', () => {
     expect(to('src/shapes/square.rs')).toEqual(['src/shapes/circle.rs'])
     // A crate name that comes after an array in [package], and a glob re-export, from a test target.
     expect(to('tests/it.rs')).toEqual(['src/parser.rs', 'src/shapes/square.rs'])
+    // A `pub use` only renames, so lib.rs and shapes/mod.rs depend on nothing; users reach the definer.
+    expect(to('src/lib.rs')).toEqual([])
+    expect(to('src/shapes/mod.rs')).toEqual([])
+    store.close()
+    rmSync(root, { recursive: true, force: true })
+  })
+})
+
+describe('pipeline: go, rust and swift layouts that real repos use', () => {
+  it('go: maps a coverprofile and imports when go.mod sits in a folder unlike the module path', async () => {
+    const root = copyFixture('go-nested')
+    const { a, store } = await run(root)
+    const edges = a.model.moduleEdges.filter((e) => e.from === 'server/pkg/billing/billing.go').map((e) => e.to)
+    expect(edges).toEqual(['server/pkg/store/store.go'])
+    expect(a.findings.some((f) => f.rule === 'uncovered' && f.message.includes('server/pkg/store/store.go:5'))).toBe(true)
+    expect(doctor(a, store)).toContain('local imports resolved: 1/1 (100%)')
+    store.close()
+    rmSync(root, { recursive: true, force: true })
+  })
+
+  it('rust: an out-of-line #[cfg(test)] module is test code, not production', async () => {
+    const root = copyFixture('rs-lib')
+    const { a, store } = await run(root)
+    expect(a.model.modules.get('src/parser/tests.rs')!.isTest).toBe(true)
+    expect(a.model.modules.get('src/parser.rs')!.isTest).toBe(false)
+    expect(a.findings.some((f) => f.subject.startsWith('src/parser/tests.rs'))).toBe(false)
+    expect(doctor(a, store)).toMatch(/local imports resolved: (\d+)\/\1 \(100%\)/)
+    store.close()
+    rmSync(root, { recursive: true, force: true })
+  })
+
+  it('swift: LoadTest.swift stays production, a target with no files shows up in doctor', async () => {
+    const root = copyFixture('swift-app')
+    const { a, store } = await run(root)
+    expect(a.model.modules.get('Sources/Domain/LoadTest.swift')!.isTest).toBe(false)
+    expect(a.model.modules.get('Tests/DomainTests/OrderTests.swift')!.isTest).toBe(true)
+    const report = doctor(a, store)
+    expect(report).toContain('most common unresolved: Reporting ×1')
+    expect(report).toMatch(/local imports resolved: \d+\/\d+/)
     store.close()
     rmSync(root, { recursive: true, force: true })
   })

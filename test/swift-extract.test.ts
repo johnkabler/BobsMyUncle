@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { readFileSync, mkdtempSync, writeFileSync, rmSync } from 'node:fs'
+import { readFileSync, mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { extractSwift, isSwiftTestFile } from '../src/lang/swift.js'
@@ -50,10 +50,15 @@ describe('swift extractor', () => {
     expect(await cc('if let x = g(a), x > 1, case .some = h(b) { return x }\nguard let y = g(b), y > 0 else { return 0 }\nreturn y')).toBe(6)
   })
 
-  it('treats SwiftPM test targets and *Tests.swift as tests', () => {
+  it('treats test folders and test-framework imports as tests, never the file name alone', async () => {
     expect(isSwiftTestFile('Tests/DomainTests/OrderTests.swift')).toBe(true)
     expect(isSwiftTestFile('App/AppUITests/LaunchTests.swift')).toBe(true)
     expect(isSwiftTestFile('Sources/Domain/Order.swift')).toBe(false)
+    expect(isSwiftTestFile('Sources/Load/LoadTest.swift')).toBe(false)
+    const isTest = async (file: string, src: string) => (await extractSwift(file, src, 'h')).isTest
+    expect(await isTest('Sources/Load/LoadTest.swift', 'struct LoadTest {}\n')).toBe(false)
+    expect(await isTest('Sources/Kit/Waits.swift', 'import XCTest\nfunc wait() {}\n')).toBe(true)
+    expect(await isTest('App/OrderSpec.swift', 'import Testing\n@Test func t() {}\n')).toBe(true)
   })
 })
 
@@ -111,8 +116,33 @@ describe('swift Package.swift targets', () => {
     expect(r.resolve('Sources/App/main.swift', imp('Core'))).toEqual(['Src/Core/Thing.swift'])
   })
 
+  it('treats a C target as external and a target with nothing in its folder as a local miss', () => {
+    const root = mkdtempSync(join(tmpdir(), 'bmu-swift-'))
+    writeFileSync(
+      join(root, 'Package.swift'),
+      'let package = Package(name: "P", targets: [.target(name: "CTap"), .target(name: "Gone"), .target(name: "App")])',
+    )
+    mkdirSync(join(root, 'Sources', 'CTap', 'include'), { recursive: true })
+    writeFileSync(join(root, 'Sources', 'CTap', 'tap.c'), 'int tap(void) { return 0; }\n')
+    const r = new SwiftResolver(root, ['Package.swift', 'Sources/CTap/tap.c', 'Sources/App/main.swift'])
+    rmSync(root, { recursive: true, force: true })
+    expect(r.resolve('Sources/App/main.swift', imp('CTap'))).toEqual(['ext:CTap'])
+    expect(r.isLocal('Sources/App/main.swift', imp('CTap'))).toBe(false)
+    expect(r.resolve('Sources/App/main.swift', imp('Gone'))).toEqual([])
+    expect(r.isLocal('Sources/App/main.swift', imp('Gone'))).toBe(true)
+  })
+
   it('skips parentheses inside string literals', () => {
     const text = '.target(name: "A", exclude: ["(old)"], path: "x(1)")!'
     expect(argumentsOf(text, '.target('.length)).toBe('name: "A", exclude: ["(old)"], path: "x(1)")')
+  })
+})
+
+describe('swift isLocal', () => {
+  it('knows which modules are this package\'s targets', () => {
+    const r = new SwiftResolver(F, ['Package.swift', 'Sources/Domain/Order.swift'])
+    const imp = (spec: string) => ({ spec, names: ['*'], kind: 'import' as const, line: 1 })
+    expect(r.isLocal('x.swift', imp('Domain'))).toBe(true)
+    expect(r.isLocal('x.swift', imp('Foundation'))).toBe(false)
   })
 })

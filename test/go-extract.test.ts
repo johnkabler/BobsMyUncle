@@ -1,8 +1,11 @@
 import { describe, it, expect } from 'vitest'
-import { readFileSync } from 'node:fs'
+import { readFileSync, mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { extractGo, isGoTestFile } from '../src/lang/golang.js'
 import { GoResolver } from '../src/lang/resolve.js'
-import { parseCoverage, parseGoCover } from '../src/ingest/coverage.js'
+import { parseCoverage, parseGoCover, pathMapper } from '../src/ingest/coverage.js'
+import { goModulesAbove, toRepoPath } from '../src/lang/gomod.js'
 
 const F = 'test/fixtures/go-app/'
 const ex = (p: string) => extractGo(p, readFileSync(F + p, 'utf8'), 'h')
@@ -86,5 +89,41 @@ describe('go coverage profile', () => {
       [6, 0],
     ])
     expect(parseCoverage('mode: atomic\n').size).toBe(0)
+  })
+})
+
+describe('go modules in a subfolder', () => {
+  const repo = (files: Record<string, string>) => {
+    const root = mkdtempSync(join(tmpdir(), 'bmu-go-'))
+    for (const [rel, text] of Object.entries(files)) {
+      mkdirSync(join(root, rel, '..'), { recursive: true })
+      writeFileSync(join(root, rel), text)
+    }
+    return root
+  }
+
+  it('finds go.mod above the source files and rewrites import paths to repo paths', () => {
+    const root = repo({ 'server/go.mod': 'module github.com/acme/museum\n', 'cli/go.mod': 'module github.com/acme/museum/cli\n' })
+    const mods = goModulesAbove(root, ['server/pkg/a/a.go', 'cli/main.go'])
+    expect(mods.map((m) => [m.path, m.dir])).toEqual([
+      ['github.com/acme/museum/cli', 'cli'],
+      ['github.com/acme/museum', 'server'],
+    ])
+    expect(toRepoPath(mods, 'github.com/acme/museum/pkg/a/a.go')).toBe('server/pkg/a/a.go')
+    expect(toRepoPath(mods, 'github.com/acme/museum/cli/main.go')).toBe('cli/main.go')
+    expect(toRepoPath(mods, 'github.com/other/x.go')).toBeNull()
+    rmSync(root, { recursive: true, force: true })
+  })
+
+  it('maps coverprofile paths through the module, and resolves imports the same way', () => {
+    const root = repo({ 'server/go.mod': 'module github.com/acme/museum\n' })
+    const map = pathMapper(root, ['server/pkg/store/store.go', 'other/pkg/store/store.go'])
+    expect(map('github.com/acme/museum/pkg/store/store.go')).toBe('server/pkg/store/store.go')
+    const r = new GoResolver(root, ['server/go.mod', 'server/pkg/store/store.go', 'server/pkg/billing/billing.go'])
+    const store = { spec: 'github.com/acme/museum/pkg/store', names: ['*'], kind: 'import' as const, line: 1 }
+    expect(r.resolve('server/pkg/billing/billing.go', store)).toEqual(['server/pkg/store/store.go'])
+    expect(r.isLocal('x.go', store)).toBe(true)
+    expect(r.isLocal('x.go', { ...store, spec: 'net/http' })).toBe(false)
+    rmSync(root, { recursive: true, force: true })
   })
 })

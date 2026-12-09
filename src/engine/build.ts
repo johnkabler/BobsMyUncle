@@ -8,6 +8,22 @@ type Resolved = { imp: RawImport; targets: string[] }
 
 const edgeKind = (imp: RawImport): Edge['kind'] => (imp.kind === 'reexport' || imp.kind === 'call' ? 'import' : imp.kind)
 
+/**
+ * Files another file declared as test-only modules (Rust `#[cfg(test)] mod tests;`), plus everything below
+ * them: `foo/tests.rs` makes `foo/tests/**` test code too, as does `foo/tests/mod.rs`.
+ */
+function testModuleFiles(facts: FileFacts[]): (file: string) => boolean {
+  const files = new Set<string>()
+  const dirs: string[] = []
+  for (const f of facts) {
+    for (const t of f.testModules ?? []) {
+      files.add(t)
+      dirs.push(t.endsWith('/mod.rs') ? path.posix.dirname(t) : t.replace(/\.rs$/, ''))
+    }
+  }
+  return (file) => files.has(file) || dirs.some((d) => file.startsWith(d + '/'))
+}
+
 /** Builds the resolved model (modules, elements, edges) from per-file facts. */
 class ModelBuilder {
   readonly modules = new Map<string, ModuleNode>()
@@ -21,9 +37,11 @@ class ModelBuilder {
   constructor(private readonly facts: FileFacts[]) {}
 
   addNodes() {
+    const declaredTest = testModuleFiles(this.facts)
     for (const f of this.facts) {
       const dir = path.posix.dirname(f.path)
-      const mod: ModuleNode = { id: f.path, file: f.path, lang: f.lang, component: dir === '.' ? '' : dir, loc: f.loc, isTest: f.isTest, elements: [] }
+      const isTest = f.isTest || declaredTest(f.path)
+      const mod: ModuleNode = { id: f.path, file: f.path, lang: f.lang, component: dir === '.' ? '' : dir, loc: f.loc, isTest, elements: [] }
       for (const e of f.elements) {
         const id = `${f.path}#${e.name}`
         const node: ElementNode = { ...e, id, module: f.path, members: e.members.map((m) => ({ ...m, id: `${id}.${m.name}`, metrics: { cc: m.cc } })) }
@@ -40,11 +58,13 @@ class ModelBuilder {
     for (const f of this.facts) {
       const list: Resolved[] = []
       const seen = new Map<string, Edge>()
+      const resolver = resolvers[f.lang]
       for (const imp of f.imports) {
-        const targets = resolvers[f.lang].resolve(f.path, imp)
+        const targets = resolver.resolve(f.path, imp)
         list.push({ imp, targets })
+        const links = resolver.linksModules?.(imp) ?? true
         for (const t of targets) {
-          if (t === f.path) continue
+          if (t === f.path || (!links && !t.startsWith('ext:'))) continue
           const kind = edgeKind(imp)
           const prev = seen.get(t)
           if (prev) {

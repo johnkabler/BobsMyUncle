@@ -92,3 +92,17 @@ describe('rust crate name', () => {
     ])
   })
 })
+
+describe('rust out-of-line test modules', () => {
+  const tests = async (file: string, src: string) => (await extractRust(file, src, 'h')).testModules
+  it('lists the files a #[cfg(test)] mod declaration loads', async () => {
+    expect(await tests('src/foo.rs', '#[cfg(test)]\nmod tests;\nmod real;\n')).toEqual(['src/foo/tests.rs', 'src/foo/tests/mod.rs'])
+    expect(await tests('src/lib.rs', '#[cfg(test)]\nmod tests;\n')).toEqual(['src/tests.rs', 'src/tests/mod.rs'])
+    expect(await tests('src/a/mod.rs', '#[cfg(test)]\nmod t;\n')).toEqual(['src/a/t.rs', 'src/a/t/mod.rs'])
+    expect(await tests('src/bin/cli.rs', '#[cfg(test)]\nmod t;\n')).toEqual(['src/bin/t.rs', 'src/bin/t/mod.rs'])
+    expect(await tests('src/foo.rs', '#[cfg(test)]\n#[path = "foo_tests.rs"]\nmod tests;\n')).toEqual(['src/foo_tests.rs'])
+    expect(await tests('src/foo.rs', 'mod inner {\n    #[cfg(test)]\n    mod t;\n}\n')).toEqual(['src/foo/inner/t.rs', 'src/foo/inner/t/mod.rs'])
+    // An inline test module has no file of its own; a plain `mod x;` is production code.
+    expect(await tests('src/foo.rs', '#[cfg(test)]\nmod tests {\n    #[test]\n    fn t() {}\n}\nmod x;\n')).toEqual([])
+  })
+})

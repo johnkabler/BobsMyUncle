@@ -1,4 +1,5 @@
 import path from 'node:path'
+import { goModulesAbove, toRepoPath, type GoModule } from '../lang/gomod.js'
 
 /** line number -> hit count, for one file */
 export type LineHits = Map<number, number>
@@ -64,6 +65,7 @@ export function parseCoverage(text: string): CoverageReport {
  */
 export function pathMapper(root: string, known: Iterable<string>): (raw: string) => string | null {
   const knownSet = new Set(known)
+  let goMods: GoModule[] | undefined
   const bySuffix = new Map<string, string[]>()
   for (const k of knownSet) {
     const base = k.split('/').pop()!
@@ -76,6 +78,12 @@ export function pathMapper(root: string, known: Iterable<string>): (raw: string)
     if (knownSet.has(norm)) return norm
     if (path.isAbsolute(norm) && norm.startsWith(root + '/') && knownSet.has(norm.slice(root.length + 1))) return norm.slice(root.length + 1)
     if (knownSet.has(norm.replace(/^\.\//, ''))) return norm.replace(/^\.\//, '')
+    if (norm.endsWith('.go')) {
+      // Go coverprofiles name files by import path; go.mod may sit in a folder named nothing like it.
+      goMods ??= goModulesAbove(root, knownSet)
+      const rel = toRepoPath(goMods, norm)
+      if (rel !== null && knownSet.has(rel)) return rel
+    }
     let best: string | null = null
     for (const c of bySuffix.get(norm.split('/').pop()!) ?? []) if ((norm === c || norm.endsWith('/' + c)) && (!best || c.length > best.length)) best = c
     return best
