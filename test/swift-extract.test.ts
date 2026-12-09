@@ -1,7 +1,9 @@
 import { describe, it, expect } from 'vitest'
-import { readFileSync } from 'node:fs'
+import { readFileSync, mkdtempSync, writeFileSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { extractSwift, isSwiftTestFile } from '../src/lang/swift.js'
-import { SwiftResolver } from '../src/lang/resolve.js'
+import { SwiftResolver, argumentsOf } from '../src/lang/resolve.js'
 
 const F = 'test/fixtures/swift-app/'
 const ex = (p: string) => extractSwift(p, readFileSync(F + p, 'utf8'), 'h')
@@ -74,5 +76,43 @@ describe('swift resolver', () => {
 
   it('names system and third-party modules as externals', () => {
     expect(r.resolve('Web/Handler.swift', imp('Foundation'))).toEqual(['ext:Foundation'])
+  })
+})
+
+describe('swift Package.swift targets', () => {
+  const resolverFor = (manifest: string, files: string[]) => {
+    const root = mkdtempSync(join(tmpdir(), 'bmu-swift-'))
+    writeFileSync(join(root, 'Package.swift'), manifest)
+    const r = new SwiftResolver(root, ['Package.swift', ...files])
+    rmSync(root, { recursive: true, force: true })
+    return r
+  }
+  const imp = (spec: string) => ({ spec, names: ['*'], kind: 'import' as const, line: 1 })
+
+  it('finds path: after a .product(...) dependency', () => {
+    const r = resolverFor(
+      `let package = Package(name: "P", targets: [
+  .target(name: "Core", dependencies: [.product(name: "Logging", package: "swift-log")], path: "Src/Core"),
+  .executableTarget(name: "App", dependencies: ["Core"]),
+])`,
+      ['Src/Core/Thing.swift', 'Sources/App/main.swift'],
+    )
+    expect(r.resolve('Sources/App/main.swift', imp('Core'))).toEqual(['Src/Core/Thing.swift'])
+  })
+
+  it('does not take a .target(name:) dependency for a second declaration', () => {
+    const r = resolverFor(
+      `let package = Package(name: "P", targets: [
+  .target(name: "Core", path: "Src/Core"),
+  .executableTarget(name: "App", dependencies: [.target(name: "Core")]),
+])`,
+      ['Src/Core/Thing.swift', 'Sources/App/main.swift'],
+    )
+    expect(r.resolve('Sources/App/main.swift', imp('Core'))).toEqual(['Src/Core/Thing.swift'])
+  })
+
+  it('skips parentheses inside string literals', () => {
+    const text = '.target(name: "A", exclude: ["(old)"], path: "x(1)")!'
+    expect(argumentsOf(text, '.target('.length)).toBe('name: "A", exclude: ["(old)"], path: "x(1)")')
   })
 })

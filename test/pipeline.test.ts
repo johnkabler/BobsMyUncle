@@ -154,6 +154,21 @@ describe('pipeline: go + rust + swift fixtures', () => {
   }
 })
 
+describe('pipeline: rust re-exports', () => {
+  it('follows pub use through lib.rs and mod.rs instead of closing false cycles', async () => {
+    const root = copyFixture('rs-lib')
+    const { a, store } = await run(root)
+    expect(a.findings.filter((f) => f.rule === 'cycle')).toEqual([])
+    const to = (from: string) => a.model.moduleEdges.filter((e) => e.from === from).map((e) => e.to).sort()
+    expect(to('src/parser.rs')).toEqual(['src/error.rs', 'src/shapes/circle.rs'])
+    expect(to('src/shapes/square.rs')).toEqual(['src/shapes/circle.rs'])
+    // A crate name that comes after an array in [package], and a glob re-export, from a test target.
+    expect(to('tests/it.rs')).toEqual(['src/parser.rs', 'src/shapes/square.rs'])
+    store.close()
+    rmSync(root, { recursive: true, force: true })
+  })
+})
+
 import { inferLayers, inferPhoenixLayers, detectElixirWrap } from '../src/engine/init.js'
 describe('init inference', () => {
   it('infers clean-architecture layers including sibling outer layers', () => {

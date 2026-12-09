@@ -308,15 +308,32 @@ interface Crate {
   modules: Map<string, string> // `a::b` -> file ('' is the crate root)
 }
 
+/** One `pub use` in a file: the name it exports (`*` for a glob) and the path it points at. */
+interface Reexport {
+  name: string
+  spec: string
+}
+
+/** The body of a `[table]` in Cargo.toml, up to the next header. Headers start a line; values can hold `[`. */
+const tomlTable = (toml: string, table: string) =>
+  toml.match(new RegExp(String.raw`^\[${table}\][ \t]*(?:#.*)?$([\s\S]*?)(?=^\[|(?![\s\S]))`, 'm'))?.[1] ?? ''
+const tomlName = (body: string) => body.match(/^\s*name\s*=\s*"([^"]+)"/m)?.[1]
+
+/** The name `use` paths know the crate by: `[lib] name`, else the package name, hyphens as underscores. */
+export function crateName(toml: string): string | undefined {
+  return (tomlName(tomlTable(toml, 'lib')) ?? tomlName(tomlTable(toml, 'package')))?.replace(/-/g, '_')
+}
+
 /** Rust: the module tree follows the file layout under each crate's src/ (lib.rs, a.rs, a/mod.rs, a/b.rs). */
 export class RustResolver implements ImportResolver {
   private crates: Crate[] = []
   private fileModule = new Map<string, { crate: Crate; path: string[] }>()
-  constructor(root: string, files: Iterable<string>) {
+  private reexports = new Map<string, Reexport[]>()
+  constructor(root: string, files: Iterable<string>, facts: FileFacts[] = []) {
     const all = [...files]
     for (const f of all.filter((x) => x === 'Cargo.toml' || x.endsWith('/Cargo.toml'))) {
-      const pkg = readText(root, f).match(/\[package\][^[]*?^\s*name\s*=\s*"([^"]+)"/ms)
-      if (pkg) this.crates.push({ name: pkg[1].replace(/-/g, '_'), src: path.posix.join(dirOf(f), 'src'), modules: new Map() })
+      const name = crateName(readText(root, f))
+      if (name) this.crates.push({ name, src: path.posix.join(dirOf(f), 'src'), modules: new Map() })
     }
     this.crates.sort((a, b) => b.src.length - a.src.length)
     for (const f of all) {
@@ -331,10 +348,25 @@ export class RustResolver implements ImportResolver {
       if (!crate.modules.has(key) || rel === 'lib') crate.modules.set(key, f)
       this.fileModule.set(f, { crate, path: parts })
     }
+    for (const f of facts) {
+      const out = f.imports
+        .filter((i) => i.kind === 'reexport')
+        .map((i) => ({ name: Object.keys(i.aliases ?? {})[0] ?? i.names[0], spec: i.spec }))
+      if (out.length) this.reexports.set(f.path, out)
+    }
   }
 
   resolve(fromFile: string, imp: RawImport): string[] {
-    const segs = imp.spec.split('::').filter((s) => s && s !== '*')
+    return this.locate(fromFile, imp.spec, new Set()).filter((f) => f !== fromFile)
+  }
+
+  /**
+   * The file a path lands in. A path that ends in an item stops at the module holding it; when that
+   * module only re-exports the item (`pub use error::Error` in lib.rs), follow the re-export to the
+   * file that defines it, or every `use crate::Error` would close a false cycle through lib.rs.
+   */
+  private locate(fromFile: string, spec: string, seen: Set<string>): string[] {
+    const segs = spec.split('::').filter((s) => s && s !== '*')
     const here = this.fileModule.get(fromFile)
     let crate: Crate | undefined
     let rest: string[]
@@ -353,10 +385,47 @@ export class RustResolver implements ImportResolver {
     }
     for (let n = rest.length; n >= 0; n--) {
       const file = crate.modules.get(rest.slice(0, n).join('::'))
-      if (file) return file === fromFile ? [] : [file]
+      if (!file) continue
+      if (n < rest.length) {
+        const through = this.throughReexport(file, rest.slice(n), seen)
+        if (through.length) return through
+      }
+      return [file]
     }
     return []
   }
+
+  private throughReexport(file: string, tail: string[], seen: Set<string>): string[] {
+    const key = `${file}\0${tail[0]}`
+    if (seen.has(key)) return []
+    seen.add(key)
+    for (const r of this.reexports.get(file) ?? []) {
+      if (r.name === tail[0]) return this.locate(file, [r.spec, ...tail.slice(1)].join('::'), seen)
+      if (r.name !== '*') continue
+      // A glob re-export only counts when the name really lives below it.
+      const hit = this.locate(file, [r.spec.replace(/::\*$/, ''), ...tail].join('::'), seen)
+      if (hit.length && hit[0] !== file) return hit
+    }
+    return []
+  }
+}
+
+/**
+ * The rest of a call's argument list from `start` to its closing paren. Nested calls such as
+ * `.product(name:package:)` in `dependencies:` come before `path:`, so the first `)` is not the end.
+ */
+export function argumentsOf(text: string, start: number): string {
+  let depth = 1
+  let quoted = false
+  let i = start
+  for (; i < text.length && depth > 0; i++) {
+    const c = text[i]
+    if (c === '\\' && quoted) i++
+    else if (c === '"') quoted = !quoted
+    else if (!quoted && c === '(') depth++
+    else if (!quoted && c === ')') depth--
+  }
+  return text.slice(start, i)
 }
 
 /** Swift: `import X` names a module; SwiftPM targets in Package.swift map module names to directories. */
@@ -364,11 +433,19 @@ export class SwiftResolver implements ImportResolver {
   private targets = new Map<string, string>() // module -> directory
   private files: string[]
   constructor(root: string, files: Iterable<string>) {
-    this.files = [...files].filter((f) => f.endsWith('.swift'))
-    for (const f of [...files].filter((x) => x === 'Package.swift' || x.endsWith('/Package.swift'))) {
+    const all = [...files]
+    this.files = all.filter((f) => f.endsWith('.swift'))
+    for (const f of all.filter((x) => x === 'Package.swift' || x.endsWith('/Package.swift'))) {
       const pkg = dirOf(f)
-      for (const m of readText(root, f).matchAll(/\.(executableTarget|target|testTarget|macro)\(\s*name:\s*"([^"]+)"([^)]*)/g)) {
-        const custom = m[3].match(/path:\s*"([^"]+)"/)?.[1]
+      const text = readText(root, f)
+      let scanned = 0
+      for (const m of text.matchAll(/\.(executableTarget|target|testTarget|macro)\(\s*name:\s*"([^"]+)"/g)) {
+        // `.target(name: "Core")` is also how a dependency on a target is written; that one sits inside
+        // the declaring target's arguments and must not redeclare Core at the default path.
+        if (m.index < scanned) continue
+        const args = argumentsOf(text, m.index + m[0].length)
+        scanned = m.index + m[0].length + args.length
+        const custom = args.match(/\bpath:\s*"([^"]+)"/)?.[1]
         const dir = custom ?? `${m[1] === 'testTarget' ? 'Tests' : 'Sources'}/${m[2]}`
         this.targets.set(m[2], path.posix.join(pkg, dir))
       }
@@ -388,7 +465,7 @@ export function makeResolvers(root: string, files: string[], facts: FileFacts[])
     python: new PyResolver(root, files),
     elixir: new ExResolver(facts.filter((f) => f.lang === 'elixir')),
     go: new GoResolver(root, files),
-    rust: new RustResolver(root, files),
+    rust: new RustResolver(root, files, facts.filter((f) => f.lang === 'rust')),
     swift: new SwiftResolver(root, files),
   }
 }

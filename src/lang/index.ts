@@ -7,7 +7,7 @@ import { extractRust } from './rust.js'
 import { extractSwift } from './swift.js'
 
 /** Bump whenever extractor output changes so cached facts are re-parsed. */
-export const EXTRACTOR_VERSION = '7'
+export const EXTRACTOR_VERSION = '8'
 
 export function langOf(file: string): Lang | null {
   if (/\.d\.[cm]?ts$/.test(file)) return null

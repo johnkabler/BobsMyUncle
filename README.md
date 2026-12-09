@@ -123,7 +123,9 @@ The import graph is only as fine as the language's import unit:
   directory. Module paths come from `go.mod`. Methods attach to their receiver type, even across files.
 - **Rust** edges follow `use` paths through the module tree, which bmu derives from the file layout under each crate's
   `src/` (`lib.rs`, `a.rs`, `a/mod.rs`, `a/b.rs`). `mod x;` declarations are not edges, so a parent module and its
-  children don't form a false cycle. Workspace crates resolve by their `Cargo.toml` name. `#[cfg(test)]` and `#[test]`
+  children don't form a false cycle. A path that ends at a `pub use` re-export (`use crate::Error` with
+  `pub use error::Error` in `lib.rs`) follows it to the file that defines the item, for the same reason. Workspace
+  crates resolve by their `Cargo.toml` name (`[lib] name` first, then `[package] name`). `#[cfg(test)]` and `#[test]`
   items are left out.
 - **Swift** imports modules, never files, so `import Domain` is an edge to every file of the `Domain` target.
   Targets come from `Package.swift` (`Sources/<Name>`, `Tests/<Name>`, or `path:`). Files inside one module see

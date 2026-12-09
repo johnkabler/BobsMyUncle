@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest'
 import { readFileSync } from 'node:fs'
 import { extractRust, isRsTestFile } from '../src/lang/rust.js'
-import { RustResolver } from '../src/lang/resolve.js'
+import { RustResolver, crateName } from '../src/lang/resolve.js'
 
 const F = 'test/fixtures/rs-app/'
 const ex = (p: string) => extractRust(p, readFileSync(F + p, 'utf8'), 'h')
@@ -72,5 +72,23 @@ describe('rust resolver', () => {
     expect(r.resolve('src/http.rs', imp('shop_core::domain::Order'))).toEqual(['src/domain/mod.rs'])
     expect(r.resolve('src/http.rs', imp('std::collections::HashMap'))).toEqual(['ext:std'])
     expect(r.resolve('src/http.rs', imp('serde::Serialize'))).toEqual(['ext:serde'])
+  })
+})
+
+describe('rust crate name', () => {
+  it('reads [package] name wherever it sits, and prefers [lib] name', () => {
+    const pkg = '[package]\nauthors = ["A <a@b.c>"]\ndescription = "[beta] x"\nname = "my-crate"\n\n[[bin]]\nname = "cli"\n'
+    expect(crateName(pkg)).toBe('my_crate')
+    expect(crateName('[lib]\nname = "core_lib"\n\n[package]\nname = "my-crate"\n')).toBe('core_lib')
+    expect(crateName('[workspace]\nmembers = ["a"]\n')).toBeUndefined()
+  })
+
+  it('marks pub use as a re-export and plain use as an import', async () => {
+    const facts = await extractRust('x.rs', 'pub use a::B;\npub(crate) use c::D as E;\nuse f::G;\n', 'h')
+    expect(facts.imports.map((i) => [i.spec, i.kind])).toEqual([
+      ['a::B', 'reexport'],
+      ['c::D', 'reexport'],
+      ['f::G', 'import'],
+    ])
   })
 })

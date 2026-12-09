@@ -74,9 +74,11 @@ function collectImports(root: Node, out: RawImport[]) {
     if (!arg) continue
     const paths: { path: string; alias?: string }[] = []
     usePaths(arg, '', paths)
+    // `pub use` (any visibility) re-exports: the resolver follows it, like a TS barrel.
+    const kind = firstOfType(use, 'visibility_modifier') ? 'reexport' : 'import'
     for (const { path, alias } of paths) {
       const name = path.split('::').pop() ?? path
-      out.push({ spec: path, names: [name], aliases: alias ? { [alias]: name } : undefined, kind: 'import', line: line(use) })
+      out.push({ spec: path, names: [name], aliases: alias ? { [alias]: name } : undefined, kind, line: line(use) })
     }
   }
   for (const ext of descendantsOfType(root, 'extern_crate_declaration')) {

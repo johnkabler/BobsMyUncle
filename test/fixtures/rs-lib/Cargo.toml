@@ -1,0 +1,9 @@
+[package]
+authors = ["Someone <a@b.c>"]
+description = "[beta] re-export layout"
+name = "probe-lib"
+version = "0.1.0"
+
+[[bin]]
+name = "probe-cli"
+path = "src/main.rs"
