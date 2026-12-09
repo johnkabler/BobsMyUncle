@@ -62,9 +62,9 @@ class ModelBuilder {
       for (const imp of f.imports) {
         const targets = resolver.resolve(f.path, imp)
         list.push({ imp, targets })
-        const links = resolver.linksModules?.(imp) ?? true
         for (const t of targets) {
-          if (t === f.path || (!links && !t.startsWith('ext:'))) continue
+          if (t === f.path) continue
+          if (!t.startsWith('ext:') && resolver.linksModules && !resolver.linksModules(f.path, imp, t)) continue
           const kind = edgeKind(imp)
           const prev = seen.get(t)
           if (prev) {

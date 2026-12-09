@@ -125,8 +125,10 @@ The import graph is only as fine as the language's import unit:
   `github.com/acme/museum`). Methods attach to their receiver type, even across files. `_test.go` files are tests.
 - **Rust** edges follow `use` paths through the module tree, which bmu derives from the file layout under each crate's
   `src/` (`lib.rs`, `a.rs`, `a/mod.rs`, `a/b.rs`). `mod x;` declarations are not edges, so a parent module and its
-  children don't form a false cycle. For the same reason a `pub use` is no edge either: a path that ends at a
-  re-export (`use crate::Error` with `pub use error::Error` in `lib.rs`) follows it to the file that defines the item.
+  children don't form a false cycle. For the same reason a `pub use` of the module's own descendant is no edge
+  either: a path that ends at a re-export (`use crate::Error` with `pub use error::Error` in `lib.rs`) follows it to
+  the file that defines the item. Any other re-export (sideways, outward, another crate) is a dependency, so an inner
+  layer that re-exports an outer-layer item is a dependency-rule violation.
   A child that uses an item its parent defines, while the parent uses one of the child's, is a real cycle and is
   reported. Workspace crates resolve by their `Cargo.toml` name (`[lib] name` first, then `[package] name`).
   `#[cfg(test)]` and `#[test]` items are left out; an out-of-line `#[cfg(test)] mod tests;` makes `tests.rs` (or

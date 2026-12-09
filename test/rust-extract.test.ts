@@ -1,5 +1,7 @@
 import { describe, it, expect } from 'vitest'
-import { readFileSync } from 'node:fs'
+import { readFileSync, mkdtempSync, writeFileSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { extractRust, isRsTestFile } from '../src/lang/rust.js'
 import { RustResolver, crateName } from '../src/lang/resolve.js'
 
@@ -104,5 +106,23 @@ describe('rust out-of-line test modules', () => {
     expect(await tests('src/foo.rs', 'mod inner {\n    #[cfg(test)]\n    mod t;\n}\n')).toEqual(['src/foo/inner/t.rs', 'src/foo/inner/t/mod.rs'])
     // An inline test module has no file of its own; a plain `mod x;` is production code.
     expect(await tests('src/foo.rs', '#[cfg(test)]\nmod tests {\n    #[test]\n    fn t() {}\n}\nmod x;\n')).toEqual([])
+  })
+})
+
+describe('rust re-export edges', () => {
+  it('drops only a re-export of the module\'s own descendant in the same crate', () => {
+    const root = mkdtempSync(join(tmpdir(), 'bmu-rs-'))
+    writeFileSync(join(root, 'Cargo.toml'), '[package]\nname = "app"\n')
+    const r = new RustResolver(root, ['Cargo.toml'].concat(
+      ['lib', 'main', 'http', 'domain/mod', 'domain/order', 'domain/order/line'].map((m) => `src/${m}.rs`),
+    ))
+    rmSync(root, { recursive: true, force: true })
+    const re = (spec: string) => ({ spec, names: ['X'], kind: 'reexport' as const, line: 1 })
+    expect(r.linksModules('src/lib.rs', re('domain::X'), 'src/domain/mod.rs')).toBe(false)
+    expect(r.linksModules('src/domain/mod.rs', re('self::order::line::X'), 'src/domain/order/line.rs')).toBe(false)
+    expect(r.linksModules('src/domain/mod.rs', re('crate::http::X'), 'src/http.rs')).toBe(true)
+    expect(r.linksModules('src/domain/order.rs', re('super::X'), 'src/domain/mod.rs')).toBe(true)
+    expect(r.linksModules('src/main.rs', re('app::domain::X'), 'src/domain/mod.rs')).toBe(true)
+    expect(r.linksModules('src/lib.rs', { ...re('domain::X'), kind: 'import' }, 'src/domain/mod.rs')).toBe(true)
   })
 })

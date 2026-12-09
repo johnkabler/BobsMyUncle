@@ -14,11 +14,11 @@ export interface ImportResolver {
    */
   isLocal?(fromFile: string, imp: RawImport): boolean
   /**
-   * Whether the import is a dependency between this repo's modules. Default yes. A Rust `pub use` only
-   * renames: whoever uses the name is resolved through to the defining file, so the re-export itself
-   * would just close false cycles between a module and its children.
+   * Whether this import of `target` is a dependency between modules. Default yes. A Rust module that
+   * re-exports one of its own descendants only renames it: users of the name already resolve through to
+   * the defining file, and the edge would close a false cycle with the child that uses its parent.
    */
-  linksModules?(imp: RawImport): boolean
+  linksModules?(fromFile: string, imp: RawImport, target: string): boolean
 }
 
 const ASSET = /\.(css|scss|sass|less|svg|png|jpe?g|gif|webp|ico|json|md|mdx|html|txt|woff2?|ttf|wasm|graphql|gql|yaml|yml)(\?.*)?$/i
@@ -366,8 +366,16 @@ export class RustResolver implements ImportResolver {
     }
   }
 
-  linksModules(imp: RawImport): boolean {
-    return imp.kind !== 'reexport'
+  linksModules(fromFile: string, imp: RawImport, target: string): boolean {
+    if (imp.kind !== 'reexport') return true
+    // A path that names a crate leaves this one (a lib calls itself `crate`; only its bins use its name).
+    const head = imp.spec.split('::')[0]
+    if (this.crates.some((c) => c.name === head)) return true
+    const from = this.fileModule.get(fromFile)
+    const to = this.fileModule.get(target)
+    if (!from || !to || from.crate !== to.crate) return true
+    const below = to.path.length > from.path.length && from.path.every((seg, i) => to.path[i] === seg)
+    return !below
   }
 
   isLocal(_fromFile: string, imp: RawImport): boolean {

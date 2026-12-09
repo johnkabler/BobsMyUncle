@@ -165,9 +165,14 @@ describe('pipeline: rust re-exports', () => {
     expect(to('src/shapes/square.rs')).toEqual(['src/shapes/circle.rs'])
     // A crate name that comes after an array in [package], and a glob re-export, from a test target.
     expect(to('tests/it.rs')).toEqual(['src/parser.rs', 'src/shapes/square.rs'])
-    // A `pub use` only renames, so lib.rs and shapes/mod.rs depend on nothing; users reach the definer.
+    // Re-exporting a descendant only renames it, so lib.rs and shapes/mod.rs depend on nothing.
     expect(to('src/lib.rs')).toEqual([])
     expect(to('src/shapes/mod.rs')).toEqual([])
+    // Re-exporting anything else is a dependency: here an inner layer leaks an outer-layer item.
+    expect(to('src/domain/mod.rs')).toEqual(['src/http.rs'])
+    expect(a.findings.filter((f) => f.rule === 'layer').map((f) => f.subject)).toEqual([
+      expect.stringMatching(/^src\/domain\/mod\.rs/),
+    ])
     store.close()
     rmSync(root, { recursive: true, force: true })
   })
